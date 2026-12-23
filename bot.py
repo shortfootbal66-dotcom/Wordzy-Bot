@@ -91,6 +91,7 @@ def verify_init(init_data):
 
 
 LAST_SEEN = {}  # uid -> oxirgi signal vaqti (xotirada, faqat son uchun)
+WHO = {}        # uid -> (username, ism) — faqat admin /online buyrug'i uchun, ochiq API da yo'q
 ONLINE_WINDOW = 180  # 3 daqiqa ichida signal bergan foydalanuvchilar online hisoblanadi
 
 
@@ -98,6 +99,7 @@ def online_count():
     now = time.time()
     for k in [k for k, t in LAST_SEEN.items() if now - t > 3600]:
         del LAST_SEEN[k]
+        WHO.pop(k, None)
     return sum(1 for t in LAST_SEEN.values() if now - t < ONLINE_WINDOW)
 
 
@@ -138,6 +140,24 @@ async def stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         f"Obunachilar soni: {len(subs)} ta\nFaol pullik foydalanuvchilar: {paid} ta\nHozir online: {online_count()} ta"
     )
+
+
+async def online_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Faqat admin: hozir online turganlarning username/ismi va ID si."""
+    if update.effective_user.id != ADMIN_ID:
+        return
+    now = time.time()
+    rows = []
+    for uid, t in LAST_SEEN.items():
+        if now - t < ONLINE_WINDOW:
+            uname, name = WHO.get(uid, ("", ""))
+            who = f"@{uname}" if uname else (name or "(nomsiz)")
+            rows.append(f"{who} — {uid}")
+    if not rows:
+        return await update.message.reply_text("Hozir online foydalanuvchi yo'q.")
+    text = f"Hozir online: {len(rows)} ta\n" + "\n".join(rows)
+    for i in range(0, len(text), 4000):
+        await update.message.reply_text(text[i:i + 4000])
 
 
 async def broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -304,17 +324,21 @@ BANK = jload(WORDS_FILE, [])  # [[en, uz, level], ...]
 DUEL_Q = 5          # savollar soni
 Q_TIME = 12         # har savolga soniya
 MATCH_LIMIT = 150   # butun o'yin uchun maksimal soniya
-GAMES = {"en2uz": "EN → UZ", "uz2en": "UZ → EN"}
+# o'yin kaliti: (ko'rinadigan nom, savollar soni, yo'nalish)
+GAMES = {"en2uz": ("EN → UZ", 5, "en2uz"),
+         "uz2en": ("UZ → EN", 5, "uz2en"),
+         "pen": ("Penalti (EN → UZ, 10 zarba)", 10, "en2uz"),
+         "spr": ("Sprint (EN → UZ, 25 savol)", 25, "en2uz")}
 QUEUE = {}          # uid -> (ism, vaqt, o'yin turi)
 MATCHES = {}        # mid -> o'yin
 USER_MATCH = {}     # uid -> mid
 _mid = [0]
 
 
-def _questions(game):
+def _questions(direction, n):
     out = []
-    for en, uz, _lv in random.sample(BANK, DUEL_Q):
-        if game == "uz2en":
+    for en, uz, _lv in random.sample(BANK, n):
+        if direction == "uz2en":
             prompt, correct = uz, en
             pool = [w[0] for w in random.sample(BANK, 12) if w[0] != en]
         else:
@@ -334,7 +358,9 @@ def _new_match(a, b, game):
     _mid[0] += 1
     mid = str(_mid[0])
     now = time.time()
-    m = {"id": mid, "game": game, "status": "running", "start": now, "q": _questions(game),
+    _label, n, direction = GAMES[game]
+    m = {"id": mid, "game": game, "status": "running", "start": now, "q": _questions(direction, n),
+         "n": n, "limit": n * Q_TIME + 30,
          "cur": 0, "qstart": now, "last": None,
          "p": [_player(a[0], a[1]), _player(b[0], b[1])]}
     MATCHES[mid] = m
@@ -353,7 +379,7 @@ def _resolve(m, at, winner):
     m["last"] = {"i": i, "win": winner, "ans": m["q"][i]["ans"]}
     m["cur"] += 1
     m["qstart"] = at
-    if m["cur"] >= DUEL_Q or at - m["start"] > MATCH_LIMIT:
+    if m["cur"] >= m["n"] or at - m["start"] > m["limit"]:
         m["status"] = "done"
 
 
@@ -361,7 +387,7 @@ def _tick(m, now):
     """Vaqti tugagan savollarni o'tkazib yuboradi (hech kim topmagan)."""
     while m["status"] == "running" and now - m["qstart"] > Q_TIME:
         _resolve(m, m["qstart"] + Q_TIME, None)
-    if m["status"] == "running" and now - m["start"] > MATCH_LIMIT:
+    if m["status"] == "running" and now - m["start"] > m["limit"]:
         m["status"] = "done"
 
 
@@ -420,8 +446,8 @@ async def api_duel_state(request):
     cur = m["cur"]
     out = {
         "status": m["status"],
-        "total": DUEL_Q,
-        "game": GAMES[m["game"]],
+        "total": m["n"],
+        "game": GAMES[m["game"]][0],
         "me": {"score": me["score"], "locked": me["lk"] == cur},
         "op": {"name": op["name"], "score": op["score"], "locked": op["lk"] == cur},
         "q": None, "last": None, "result": None,
@@ -499,6 +525,7 @@ async def api_ping(request):
     if not u:
         return web.json_response({"error": "auth"}, status=401)
     LAST_SEEN[str(u["id"])] = time.time()
+    WHO[str(u["id"])] = (u.get("username") or "", u.get("first_name") or "")
     return web.json_response({"ok": True, "online": online_count()})
 
 
@@ -521,6 +548,7 @@ async def main():
     APP = Application.builder().token(TOKEN).build()
     APP.add_handler(CommandHandler("start", start))
     APP.add_handler(CommandHandler("stats", stats))
+    APP.add_handler(CommandHandler("online", online_list))
     APP.add_handler(CommandHandler("grant", grant))
     APP.add_handler(CommandHandler("check", check))
     APP.add_handler(PreCheckoutQueryHandler(precheckout))
