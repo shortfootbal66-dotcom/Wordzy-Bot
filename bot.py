@@ -1376,6 +1376,7 @@ async def admin_reply(update, context):
         return
     try:
         await context.bot.send_message(int(uid), "💬 Admin javobi:\n" + text)
+        _support_add(uid, "admin", text)
         await update.message.reply_text("✅ Javob yuborildi.")
     except Exception as e:
         await update.message.reply_text(f"Yuborilmadi: {e}")
@@ -2190,6 +2191,30 @@ async def api_online(request):
 
 
 SUPPORT_LAST = {}  # uid -> oxirgi yuborilgan vaqt (spamdan himoya)
+SUPPORT_FILE = os.path.join(DATA_DIR, "support.json")  # uid -> [{t, from: user|admin, text}], oxirgi 200 ta
+SUPPORT = jload(SUPPORT_FILE, {})
+
+
+def _support_add(uid, frm, text):
+    lst = SUPPORT.setdefault(str(uid), [])
+    lst.append({"t": int(time.time()), "from": frm, "text": text})
+    del lst[:-200]
+    jsave(SUPPORT_FILE, SUPPORT)
+
+
+async def api_support_history(request):
+    """Ilovadagi Yordam suhbatining tarixi (foydalanuvchining o'z xabarlari + admin javoblari)."""
+    try:
+        body = await request.json()
+    except Exception:
+        return cors(web.json_response({"error": "bad json"}, status=400))
+    u = verify_init(body.get("initData", ""))
+    if not u:
+        return cors(web.json_response({"error": "auth"}, status=401))
+    uid = str(u["id"])
+    if uid in BANNED:
+        return cors(web.json_response({"error": "banned"}, status=403))
+    return cors(web.json_response({"items": SUPPORT.get(uid, [])[-100:]}))
 
 
 async def api_support(request):
@@ -2211,6 +2236,7 @@ async def api_support(request):
     if now - SUPPORT_LAST.get(uid, 0) < 30:
         return cors(web.json_response({"error": "slow"}, status=429))
     SUPPORT_LAST[uid] = now
+    _support_add(uid, "user", text)
     name = _name_of(uid) or u.get("first_name") or "—"
     uname = f" @{u['username']}" if u.get("username") else ""
     msg = f"📩 Yordam xabari\n👤 {name}{uname} (ID {uid})\n\n{text}\n\nJavob: /javob {uid} matn"
@@ -2459,6 +2485,7 @@ def build_web():
     w.router.add_post("/api/invoice", api_invoice)
     w.router.add_post("/api/ping", api_ping)
     w.router.add_post("/api/support", api_support)
+    w.router.add_post("/api/support/history", api_support_history)
     w.router.add_get("/api/online", api_online)
     w.router.add_post("/api/duel/join", api_duel_join)
     w.router.add_get("/api/duel/invites", api_duel_invites)
