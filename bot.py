@@ -812,7 +812,7 @@ async def reminders_loop():
                     left = e.get("exp", 0) - time.time()
                     if active(uid) and 0 < left < 3 * 86400 and REMIND["pro_sent"].get(uid) != e.get("exp"):
                         try:
-                            await APP.bot.send_message(int(uid), f"⏳ Pro obunangiz {fmt_exp(e['exp'])} da tugaydi. Uzaytirish uchun /start ni bosing.")
+                            await APP.bot.send_message(int(uid), f"⏳ Pro obunangiz {fmt_exp(e['exp'])} da tugaydi. Davom etish uchun Wordzy ilovasini oching.")
                             REMIND["pro_sent"][uid] = e.get("exp")
                         except Exception:
                             pass
@@ -878,6 +878,52 @@ def _panel_text():
             f"🟢 Hozir online: {online} · 🆕 Bugun yangi: {new_today}\n"
             f"💫 Bugungi Stars: {stars_today}\n\n"
             "Kerakli tugmani bosing:")
+
+
+def _sup_back_kb(uid=None):
+    rows = []
+    if uid:
+        rows.append([InlineKeyboardButton("✍️ Javob yozish", callback_data=f"adm:supr:{uid}")])
+        rows.append([InlineKeyboardButton("🔄 Yangilash", callback_data=f"adm:supc:{uid}")])
+    rows.append([InlineKeyboardButton("💬 Yordam ro'yxati", callback_data="adm:sup")])
+    rows.append([InlineKeyboardButton("⬅️ Panel", callback_data="adm:panel")])
+    return InlineKeyboardMarkup(rows)
+
+
+def _sup_list():
+    convs = [(msgs[-1]["t"], uid) for uid, msgs in SUPPORT.items() if msgs]
+    convs.sort(reverse=True)
+    if not convs:
+        return "💬 Yordam xabarlari yo'q.", _sup_back_kb()
+    rows, lines = [], ["💬 Yordam suhbatlari (eng yangisi birinchi):"]
+    for t, uid in convs[:15]:
+        n = UNREAD.get(uid, 0)
+        name = _name_of(uid) or uid
+        last = SUPPORT[uid][-1]["text"][:40]
+        lines.append(f"{'🔴 ' if n else ''}{name}{' · ' + str(n) + ' yangi' if n else ''}: {last}")
+        rows.append([InlineKeyboardButton(f"{'🔴 ' if n else ''}{name[:22]}{' (' + str(n) + ')' if n else ''}", callback_data=f"adm:supc:{uid}")])
+    rows.append([InlineKeyboardButton("⬅️ Panel", callback_data="adm:panel")])
+    return "\n".join(lines), InlineKeyboardMarkup(rows)
+
+
+def _sup_conv(uid):
+    uid = str(uid)
+    msgs = SUPPORT.get(uid, [])[-10:]
+    name = _name_of(uid) or "—"
+    lines = [f"💬 {name} (ID {uid})", "—"]
+    if not msgs:
+        lines.append("Hali xabar yo'q.")
+    for m in msgs:
+        who = "👤 " + name if m["from"] == "user" else "🛠 Siz"
+        lines.append(f"{who} · {time.strftime('%d.%m %H:%M', time.localtime(m['t']))}\n{m['text']}")
+    return "\n".join(lines)
+
+
+async def _edit_or_reply(q, text, kb):
+    try:
+        await q.edit_message_text(text, reply_markup=kb)
+    except Exception:
+        await q.message.reply_text(text, reply_markup=kb)
 
 
 def _expiring_list(days=3):
@@ -956,12 +1002,13 @@ def _panel_kb():
         [b("💫 To'lovlar / qaytarish", callback_data="adm:pays")],
         [b("❌ Xato so'zlar", callback_data="adm:miss"), b("🚩 Shubhali", callback_data="adm:sus")],
         [b("📰 Gazeta", callback_data="adm:gaz"), b("📜 Jurnal", callback_data="adm:jur")],
-        [b("💾 Zaxira", callback_data="adm:bak"), b("🛠 Texnik rejim", callback_data="adm:mnt")],
+        [b("💾 Zaxira", callback_data="adm:bak"), b(("🛠 Texnik rejim: YOQIQ ✅" if MAINT.get("on") else "🛠 Texnik rejim: O‘CHIQ"), callback_data="adm:mnt")],
         [b("🚫 Ban", callback_data="adm:ask:ban"), b("✅ Blokni ochish", callback_data="adm:ask:unban")],
         [b("👤 Foydalanuvchi profili", callback_data="adm:ask:user")],
         [b("➕ Pro berish", callback_data="adm:ask:grant"), b("➖ Pro bekor qilish", callback_data="adm:ask:revoke")],
-        [b("🎁 Taklif aksiyasi", callback_data="adm:promo"), b("🔔 Eslatmalar", callback_data="adm:rem")],
+        [b("🎁 Taklif aksiyasi", callback_data="adm:promo"), b(("🔔 Eslatmalar: YOQIQ ✅" if REMIND.get("on") else "🔔 Eslatmalar: O‘CHIQ"), callback_data="adm:rem")],
         [b("⏳ Pro tugayotgan", callback_data="adm:exp"), b("😴 Nofaol (7 kun)", callback_data="adm:inact:7")],
+        [b((f"💬 Yordam ({sum(UNREAD.values())} yangi)" if sum(UNREAD.values()) else "💬 Yordam"), callback_data="adm:sup")],
     ], )
 
 
@@ -1048,12 +1095,24 @@ async def admin_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.edit_message_text(_panel_text(), reply_markup=_panel_kb(), parse_mode="HTML")
         except Exception:
             await q.message.reply_text(_panel_text(), reply_markup=_panel_kb(), parse_mode="HTML")
+    elif act == "sup":
+        t, kb = _sup_list()
+        await _edit_or_reply(q, t, kb)
+    elif act == "supc":
+        _support_read(arg)
+        await _edit_or_reply(q, _sup_conv(arg), _sup_back_kb(arg))
+    elif act == "supr":
+        ADMIN_PENDING[uid] = {"a": "supreply", "uid": arg}
+        await q.message.reply_text(f"✍️ {_name_of(arg) or arg} ga javobingizni yozing (bekor qilish: /admin).", reply_markup=_sup_back_kb(arg))
     elif act == "exp":
         t, kb = _expiring_text(3)
         await q.message.reply_text(t, reply_markup=kb)
     elif act == "expsend":
-        rows = _expiring_list(3)
+        rows = [(exp, k) for exp, k in _expiring_list(3) if REMIND["pro_sent"].get(k) != exp]
         await _send_many(context.bot, [k for _, k in rows], "⏳ Pro obunangiz tez orada tugaydi. Davom etish uchun Wordzy ilovasini oching.", ADMIN_ID, "Pro muddat eslatmasi")
+        for exp, k in rows:
+            REMIND["pro_sent"][k] = exp
+        jsave(REMIND_FILE, REMIND)
     elif act == "inact":
         t, kb = _inactive_text(int(arg or 7))
         await q.message.reply_text(t, reply_markup=kb)
@@ -1151,6 +1210,18 @@ async def admin_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     text = (update.message.text or "").strip()
     a = st["a"]
+    if a == "supreply":
+        ADMIN_PENDING.pop(uid, None)
+        target = st["uid"]
+        try:
+            await context.bot.send_message(int(target), "💬 Admin javobi:\n" + text)
+            _support_add(target, "admin", text)
+            await update.message.reply_text("✅ Yuborildi.", reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("💬 Suhbatga qaytish", callback_data=f"adm:supc:{target}")],
+                [InlineKeyboardButton("⬅️ Panel", callback_data="adm:panel")]]))
+        except Exception as e:
+            await update.message.reply_text(f"Yuborilmadi: {e}")
+        raise ApplicationHandlerStop
     if a in ("ban", "unban"):
         ADMIN_PENDING.pop(uid, None)
         cx = _Ctx([text], context.bot)
@@ -2193,13 +2264,24 @@ async def api_online(request):
 SUPPORT_LAST = {}  # uid -> oxirgi yuborilgan vaqt (spamdan himoya)
 SUPPORT_FILE = os.path.join(DATA_DIR, "support.json")  # uid -> [{t, from: user|admin, text}], oxirgi 200 ta
 SUPPORT = jload(SUPPORT_FILE, {})
+UNREAD_FILE = os.path.join(DATA_DIR, "support_unread.json")  # uid -> admin o'qimagan foydalanuvchi xabarlari soni
+UNREAD = jload(UNREAD_FILE, {})
 
 
 def _support_add(uid, frm, text):
-    lst = SUPPORT.setdefault(str(uid), [])
+    uid = str(uid)
+    lst = SUPPORT.setdefault(uid, [])
     lst.append({"t": int(time.time()), "from": frm, "text": text})
-    del lst[:-200]
+    del lst[:-100]
     jsave(SUPPORT_FILE, SUPPORT)
+    if frm == "user":
+        UNREAD[uid] = UNREAD.get(uid, 0) + 1
+        jsave(UNREAD_FILE, UNREAD)
+
+
+def _support_read(uid):
+    if UNREAD.pop(str(uid), None):
+        jsave(UNREAD_FILE, UNREAD)
 
 
 async def api_support_history(request):
@@ -2214,7 +2296,7 @@ async def api_support_history(request):
     uid = str(u["id"])
     if uid in BANNED:
         return cors(web.json_response({"error": "banned"}, status=403))
-    return cors(web.json_response({"items": SUPPORT.get(uid, [])[-100:]}))
+    return cors(web.json_response({"items": SUPPORT.get(uid, [])[-50:]}))
 
 
 async def api_support(request):
@@ -2233,15 +2315,18 @@ async def api_support(request):
     if not (2 <= len(text) <= 1000):
         return cors(web.json_response({"error": "bad_text"}, status=400))
     now = time.time()
-    if now - SUPPORT_LAST.get(uid, 0) < 30:
+    if now - SUPPORT_LAST.get(uid, 0) < 5:
         return cors(web.json_response({"error": "slow"}, status=429))
     SUPPORT_LAST[uid] = now
+    first_unread = UNREAD.get(uid, 0) == 0
     _support_add(uid, "user", text)
     name = _name_of(uid) or u.get("first_name") or "—"
     uname = f" @{u['username']}" if u.get("username") else ""
-    msg = f"📩 Yordam xabari\n👤 {name}{uname} (ID {uid})\n\n{text}\n\nJavob: /javob {uid} matn"
+    msg = f"💬 Yordam: {name}{uname} (ID {uid})\n«{text[:200]}»"
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton("💬 Suhbatni ochish", callback_data=f"adm:supc:{uid}")]])
     try:
-        await APP.bot.send_message(ADMIN_ID, msg)
+        if first_unread:
+            await APP.bot.send_message(ADMIN_ID, msg, reply_markup=kb)
     except Exception:
         log.exception("support forward failed")
         return cors(web.json_response({"error": "send"}, status=500))
