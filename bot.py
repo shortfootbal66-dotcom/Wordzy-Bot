@@ -865,6 +865,86 @@ class _Shim:
         self.message = _MsgWrap(q.message, edit=q.message)
 
 
+def _panel_text():
+    """Panel tepasidagi jonli raqamlar."""
+    now = time.time()
+    today = _tashkent_today()
+    online = sum(1 for r in PROG.values() if r.get("last") and now - r["last"] < 90)
+    new_today = sum(1 for r in USERS.values() if str(r.get("first_seen", "")).startswith(today))
+    stars_today = sum(int(x.get("stars", 0)) for x in PAYLOG if _day_of(x["t"]) == today and not x.get("refund"))
+    pro = sum(1 for k in ent if active(k))
+    return ("🛠 <b>Admin panel</b>\n"
+            f"👥 Foydalanuvchilar: {len(USERS)} · ⭐ Pro: {pro}\n"
+            f"🟢 Hozir online: {online} · 🆕 Bugun yangi: {new_today}\n"
+            f"💫 Bugungi Stars: {stars_today}\n\n"
+            "Kerakli tugmani bosing:")
+
+
+def _expiring_list(days=3):
+    now = time.time()
+    rows = [(e.get("exp", 0), k) for k, e in ent.items() if not is_owner(k) and now < e.get("exp", 0) <= now + days * 86400]
+    return sorted(rows)
+
+
+def _expiring_text(days=3):
+    rows = _expiring_list(days)
+    if not rows:
+        return f"⏳ {days} kun ichida Pro muddati tugaydigan foydalanuvchi yo'q.", _back_kb()
+    lines = [f"⏳ Pro muddati {days} kun ichida tugaydi: {len(rows)} ta"]
+    lines += [f"• {_uname(k)} — {fmt_exp(exp)}" for exp, k in rows[:30]]
+    kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton("🔔 Hammasiga eslatma yuborish", callback_data="adm:expsend")],
+        [InlineKeyboardButton("⬅️ Panel", callback_data="adm:panel")],
+    ])
+    return "\n".join(lines), kb
+
+
+def _inactive_list(days):
+    cut = time.time() - days * 86400
+    rows = []
+    for uid, r in USERS.items():
+        last = (PROG.get(uid) or {}).get("last") or r.get("first_ts") or 0
+        if last and last < cut:
+            rows.append((last, uid))
+    return sorted(rows)
+
+
+def _inactive_text(days):
+    rows = _inactive_list(days)
+    if not rows:
+        return f"😴 {days} kundan beri kirmagan foydalanuvchi yo'q.", _back_kb()
+    lines = [f"😴 {days} kundan beri kirmagan: {len(rows)} ta (eng eskisi birinchi)"]
+    for last, uid in rows[:30]:
+        lines.append(f"• {_uname(uid)} — {time.strftime('%d.%m.%Y', time.localtime(last))}")
+    kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton("🔔 Hammasiga eslatma yuborish", callback_data=f"adm:inactsend:{days}")],
+        [InlineKeyboardButton("⬅️ Panel", callback_data="adm:panel")],
+    ])
+    return "\n".join(lines), kb
+
+
+async def signup_digest_loop():
+    """Har kuni 21:00 (Toshkent) da o'sha kuni ro'yxatdan o'tganlar jamlamasi."""
+    while True:
+        await asyncio.sleep(1800)
+        try:
+            now = datetime.now(timezone(timedelta(hours=5)))
+            today = _tashkent_today()
+            if now.hour < 21 or RSTATE.get("digest") == today:
+                continue
+            RSTATE["digest"] = today
+            jsave(RSTATE_FILE, RSTATE)
+            names = [(uid, r) for uid, r in USERS.items() if str(r.get("first_seen", "")).startswith(today)]
+            if names:
+                lines = [f"🆕 Bugun yangi foydalanuvchilar: {len(names)} ta"]
+                for uid, r in names[:40]:
+                    un = f" @{r['username']}" if r.get("username") else ""
+                    lines.append(f"• {r.get('name') or '—'}{un} (ID {uid})")
+                await APP.bot.send_message(ADMIN_ID, "\n".join(lines))
+        except Exception:
+            log.exception("signup digest failed")
+
+
 def _panel_kb():
     b = InlineKeyboardButton
     return InlineKeyboardMarkup([
@@ -881,14 +961,15 @@ def _panel_kb():
         [b("👤 Foydalanuvchi profili", callback_data="adm:ask:user")],
         [b("➕ Pro berish", callback_data="adm:ask:grant"), b("➖ Pro bekor qilish", callback_data="adm:ask:revoke")],
         [b("🎁 Taklif aksiyasi", callback_data="adm:promo"), b("🔔 Eslatmalar", callback_data="adm:rem")],
-    ])
+        [b("⏳ Pro tugayotgan", callback_data="adm:exp"), b("😴 Nofaol (7 kun)", callback_data="adm:inact:7")],
+    ], )
 
 
 async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update.effective_user.id):
         return
     ADMIN_PENDING.pop(str(update.effective_user.id), None)
-    await update.message.reply_text("🛠 Admin panel. Kerakli tugmani bosing:", reply_markup=_panel_kb())
+    await update.message.reply_text(_panel_text(), reply_markup=_panel_kb(), parse_mode="HTML")
 
 
 def _user_rows(query=""):
@@ -964,9 +1045,22 @@ async def admin_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await reports[act](sh, cx)
     elif act == "panel":
         try:
-            await q.edit_message_text("🛠 Admin panel. Kerakli tugmani bosing:", reply_markup=_panel_kb())
+            await q.edit_message_text(_panel_text(), reply_markup=_panel_kb(), parse_mode="HTML")
         except Exception:
-            await q.message.reply_text("🛠 Admin panel. Kerakli tugmani bosing:", reply_markup=_panel_kb())
+            await q.message.reply_text(_panel_text(), reply_markup=_panel_kb(), parse_mode="HTML")
+    elif act == "exp":
+        t, kb = _expiring_text(3)
+        await q.message.reply_text(t, reply_markup=kb)
+    elif act == "expsend":
+        rows = _expiring_list(3)
+        await _send_many(context.bot, [k for _, k in rows], "⏳ Pro obunangiz tez orada tugaydi. Davom etish uchun Wordzy ilovasini oching.", ADMIN_ID, "Pro muddat eslatmasi")
+    elif act == "inact":
+        t, kb = _inactive_text(int(arg or 7))
+        await q.message.reply_text(t, reply_markup=kb)
+    elif act == "inactsend":
+        days = int(arg or 7)
+        targets = [u for _, u in _inactive_list(days)][:300]
+        await _send_many(context.bot, targets, "👋 Sizni sog'indik! Wordzy'da yangi so'zlar va o'yinlar sizni kutmoqda.", ADMIN_ID, f"{days} kun nofaol eslatma")
     elif act == "pays":
         await admin_pays_panel(sh, cx)
     elif act == "jur":
@@ -1246,6 +1340,18 @@ async def admin_msg_pro(update, context):
     alog(update.effective_user.id, "pro xabar")
     await update.message.reply_text(f"⏳ {len(targets)} ta Pro obunachiga yuborish boshlandi.")
     asyncio.create_task(_send_many(context.bot, targets, "⭐ " + text, update.effective_user.id, "Pro obunachilarga"))
+
+
+SUPPORT_USERNAME = (os.environ.get("SUPPORT_USERNAME") or "").lstrip("@")
+
+
+async def yordam(update, context):
+    """Foydalanuvchi uchun yordam: savol yoki muammo bo'lsa kimga yozish."""
+    lines = ["💬 <b>Yordam</b>", "", "Savol, taklif yoki muammo bo'lsa, shu yerga yozing:",
+             "/fikr sizning xabaringiz", "Xabaringiz adminga yetkaziladi."]
+    if SUPPORT_USERNAME:
+        lines += ["", f"Shuningdek, to'g'ridan-to'g'ri: @{SUPPORT_USERNAME}"]
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
 
 
 async def feedback(update, context):
@@ -2346,6 +2452,7 @@ def build_web():
 PUBLIC_COMMANDS = [
     BotCommand("start", "Botni ishga tushirish"),
     BotCommand("fikr", "Fikr yoki taklif yuborish"),
+    BotCommand("yordam", "Yordam va savollar"),
 ]
 ADMIN_COMMANDS = [
     BotCommand("admin", "🛠 Admin panel (tugmalar)"),
@@ -2424,6 +2531,7 @@ async def main():
     APP.add_handler(CommandHandler("javob", admin_reply))
     APP.add_handler(CommandHandler("jurnal", admin_journal))
     APP.add_handler(CommandHandler("fikr", feedback))
+    APP.add_handler(CommandHandler("yordam", yordam))
     APP.add_handler(CommandHandler("faol", admin_activity))
     APP.add_error_handler(on_error)
     APP.add_handler(CommandHandler("admin", admin_panel))
@@ -2445,6 +2553,7 @@ async def main():
     asyncio.create_task(prog_flush_loop())
     logging.getLogger().addHandler(_ErrAlert())
     asyncio.create_task(reminders_loop())
+    asyncio.create_task(signup_digest_loop())
     await APP.updater.start_polling(allowed_updates=Update.ALL_TYPES)
     runner = web.AppRunner(build_web())
     await runner.setup()
