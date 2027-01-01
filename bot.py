@@ -858,6 +858,41 @@ class _MsgWrap:
         return await self.m.reply_text(text, reply_markup=markup, **kw)
 
 
+ADMIN_TRAIL = {}  # admin uid -> [(chat_id, message_id)]: panel natijasi sifatida yuborilgan xabarlar
+
+
+class _Rec:
+    """Yuborilgan xabarlar ID sini yig'adi, shunda keyingi tugma bosilganda ularni o'chirish mumkin."""
+    def __init__(self, m, trail):
+        self.m = m
+        self.trail = trail
+
+    async def reply_text(self, text, **kw):
+        sent = await self.m.reply_text(text, **kw)
+        try:
+            self.trail.append((sent.chat_id, sent.message_id))
+        except Exception:
+            pass
+        return sent
+
+    def __getattr__(self, name):
+        return getattr(self.m, name)
+
+
+class _QProxy:
+    def __init__(self, q, trail):
+        self._q = q
+        self.from_user = q.from_user
+        self.data = q.data
+        self.message = _Rec(q.message, trail)
+
+    async def answer(self, *a, **k):
+        return await self._q.answer(*a, **k)
+
+    async def edit_message_text(self, *a, **k):
+        return await self._q.edit_message_text(*a, **k)
+
+
 class _Shim:
     """Callback so'rovini oddiy buyruq kabi ko'rsatadi (mavjud funksiyalar qayta ishlatiladi)."""
     def __init__(self, q):
@@ -1080,6 +1115,15 @@ async def admin_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     await q.answer()
     uid = str(q.from_user.id)
+    # Oldingi natija xabarlarini o'chiramiz: admin chati toza turadi
+    trail = ADMIN_TRAIL.setdefault(uid, [])
+    for cid, mid in trail[:]:
+        try:
+            await context.bot.delete_message(chat_id=cid, message_id=mid)
+        except Exception:
+            pass
+    trail.clear()
+    q = _QProxy(q, trail)
     parts = q.data.split(":")
     act = parts[1] if len(parts) > 1 else ""
     arg = parts[2] if len(parts) > 2 else ""
