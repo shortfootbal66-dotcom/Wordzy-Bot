@@ -665,26 +665,16 @@ async def admin_weekly(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 def weekly_chart_text():
-    """Oxirgi 7 kun: yangi foydalanuvchilar va Stars, <pre> ichida (qat'iy ustunlar bilan)."""
+    """Oxirgi 7 kun: har bir kun bir qatorda — yangi foydalanuvchilar va to'langan Stars."""
     days = [_day_of(time.time() - 86400 * i) for i in range(6, -1, -1)]
     newu = {d: sum(1 for r in USERS.values() if str(r.get("first_seen", "")).startswith(d)) for d in days}
     stars = {d: sum(int(x.get("stars", 0)) for x in PAYLOG if _day_of(x["t"]) == d and not x.get("refund")) for d in days}
-    top_new = max(newu.values()) or 1
-    top_st = max(stars.values()) or 1
-
-    def bar(v, top):
-        n = round(v / top * 8) if v else 0
-        return "█" * n if n else "·"
-
-    rows = [f"{'Sana':<6}{'Yangi':>6} {'':<8}  {'Stars':>6} {'':<8}"]
+    lines = ["📈 <b>Oxirgi 7 kun</b>", ""]
     for d in days:
-        rows.append(f"{d[5:]:<6}{newu[d]:>6} {bar(newu[d], top_new):<8}  {stars[d]:>6} {bar(stars[d], top_st):<8}")
-    return (
-        "📈 <b>Oxirgi 7 kun</b>\n"
-        "Yangi — yangi foydalanuvchilar soni. Stars — to'langan yulduzlar.\n"
-        "<pre>" + "\n".join(rows) + "</pre>\n"
-        f"Jami: {sum(newu.values())} yangi, {sum(stars.values())} ⭐"
-    )
+        lines.append(f"{d[5:]}: {newu[d]} ta yangi · {stars[d]} ⭐")
+    lines.append("")
+    lines.append(f"<b>Jami:</b> {sum(newu.values())} ta yangi · {sum(stars.values())} ⭐")
+    return "\n".join(lines)
 
 
 async def admin_misses(update: Update, context: ContextTypes.DEFAULT_TYPE):
