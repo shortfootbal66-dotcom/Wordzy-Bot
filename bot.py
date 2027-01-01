@@ -2189,6 +2189,39 @@ async def api_online(request):
     return web.json_response({"online": online_count()})
 
 
+SUPPORT_LAST = {}  # uid -> oxirgi yuborilgan vaqt (spamdan himoya)
+
+
+async def api_support(request):
+    """Foydalanuvchi ilovadagi Yordam oynasidan yozgan xabarini adminga yuboradi."""
+    try:
+        body = await request.json()
+    except Exception:
+        return cors(web.json_response({"error": "bad json"}, status=400))
+    u = verify_init(body.get("initData", ""))
+    if not u:
+        return cors(web.json_response({"error": "auth"}, status=401))
+    uid = str(u["id"])
+    if uid in BANNED:
+        return cors(web.json_response({"error": "banned"}, status=403))
+    text = str(body.get("text", "")).strip()
+    if not (2 <= len(text) <= 1000):
+        return cors(web.json_response({"error": "bad_text"}, status=400))
+    now = time.time()
+    if now - SUPPORT_LAST.get(uid, 0) < 30:
+        return cors(web.json_response({"error": "slow"}, status=429))
+    SUPPORT_LAST[uid] = now
+    name = _name_of(uid) or u.get("first_name") or "—"
+    uname = f" @{u['username']}" if u.get("username") else ""
+    msg = f"📩 Yordam xabari\n👤 {name}{uname} (ID {uid})\n\n{text}\n\nJavob: /javob {uid} matn"
+    try:
+        await APP.bot.send_message(ADMIN_ID, msg)
+    except Exception:
+        log.exception("support forward failed")
+        return cors(web.json_response({"error": "send"}, status=500))
+    return cors(web.json_response({"ok": True}))
+
+
 async def api_ping(request):
     try:
         body = await request.json()
@@ -2425,6 +2458,7 @@ def build_web():
     w.router.add_get("/api/referral", api_referral)
     w.router.add_post("/api/invoice", api_invoice)
     w.router.add_post("/api/ping", api_ping)
+    w.router.add_post("/api/support", api_support)
     w.router.add_get("/api/online", api_online)
     w.router.add_post("/api/duel/join", api_duel_join)
     w.router.add_get("/api/duel/invites", api_duel_invites)
